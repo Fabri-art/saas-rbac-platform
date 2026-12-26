@@ -89,10 +89,11 @@ export function MembersPage() {
     setBusyUserId(userId);
     try {
       await removeMember(userId);
-      await loadMembers();
       if (userId === session?.user.id) {
         await refreshSession();
+        return;
       }
+      await loadMembers();
       setNotice('Miembro eliminado de la organización.');
     } catch (err) {
       setError(formatApiError(err, 'No se pudo eliminar al miembro.'));

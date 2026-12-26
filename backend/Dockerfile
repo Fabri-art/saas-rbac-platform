@@ -8,8 +8,9 @@ WORKDIR /app
 
 COPY --from=ghcr.io/astral-sh/uv:0.6.14 /uv /usr/local/bin/uv
 
-COPY pyproject.toml ./
-RUN uv pip install --system --no-cache .
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-project --no-cache
+ENV PATH="/app/.venv/bin:$PATH"
 
 COPY alembic.ini ./
 COPY alembic/ ./alembic/

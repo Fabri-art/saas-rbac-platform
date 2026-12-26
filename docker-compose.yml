@@ -7,7 +7,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-saas_local_dev_password}
       POSTGRES_DB: ${POSTGRES_DB:-saas_rbac}
     ports:
-      - "${POSTGRES_PORT:-5433}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -25,7 +25,7 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-saas_user}:${POSTGRES_PASSWORD:-saas_local_dev_password}@postgres:5432/${POSTGRES_DB:-saas_rbac}
-      JWT_SECRET: ${JWT_SECRET:-dev-only-jwt-secret-change-in-production-32b}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set}
       JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
       JWT_ISSUER: ${JWT_ISSUER:-saas-rbac-platform}
       JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-15}

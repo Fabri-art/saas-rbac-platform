@@ -1,7 +1,11 @@
 from typing import Any
 
 from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
+from app.config import Settings
+from app.models import User
 from tests.conftest import bearer_headers, register_tenant
 
 
@@ -332,3 +336,43 @@ def test_projects_pagination_metadata(client: TestClient) -> None:
     page_3 = client.get("/api/v1/projects?page=3&page_size=2", headers=headers)
     assert page_3.status_code == 200
     assert len(page_3.json()["data"]) == 1
+
+
+def test_add_member_rejects_inactive_user_and_enforces_rate_limit(
+    client: TestClient,
+    db_session: Session,
+    test_settings: Settings,
+) -> None:
+    admin = register_tenant(client, email="admin-rl@example.com", org_slug="rl-org")
+    inactive = register_tenant(client, email="inactive@example.com", org_slug="inactive-org")
+    admin_headers = bearer_headers(admin["access_token"])
+
+    user = db_session.scalar(select(User).where(User.email == inactive["user"]["email"]))
+    assert user is not None
+    user.is_active = False
+    db_session.commit()
+
+    res_inactive = client.post(
+        "/api/v1/org/members",
+        headers=admin_headers,
+        json={"email": "inactive@example.com", "role": "VIEWER"},
+    )
+    assert res_inactive.status_code == 404
+    assert res_inactive.json()["error"]["code"] == "USER_NOT_FOUND"
+
+    # Exhaust remaining rate limit budget (test_settings.auth_rate_limit_max_attempts == 50).
+    for idx in range(test_settings.auth_rate_limit_max_attempts - 1):
+        res = client.post(
+            "/api/v1/org/members",
+            headers=admin_headers,
+            json={"email": f"missing-{idx}@example.com", "role": "VIEWER"},
+        )
+        assert res.status_code == 404
+
+    blocked = client.post(
+        "/api/v1/org/members",
+        headers=admin_headers,
+        json={"email": "missing-final@example.com", "role": "VIEWER"},
+    )
+    assert blocked.status_code == 429
+    assert blocked.json()["error"]["code"] == "RATE_LIMITED"

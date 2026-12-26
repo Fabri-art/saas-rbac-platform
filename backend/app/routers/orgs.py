@@ -2,15 +2,30 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.dependencies import TenantContext, get_tenant_context, record_audit, require_roles
+from app.dependencies import (
+    TenantContext,
+    enforce_auth_rate_limit,
+    get_tenant_context,
+    record_audit,
+    require_roles,
+)
 from app.errors import APIError
-from app.models import Membership, Role, User
+from app.models import Membership, Organization, Role, User
 from app.schemas import AddMemberRequest, MemberOut, OrganizationOut, UpdateMemberRoleRequest
 
 router = APIRouter(prefix="/org", tags=["organization"])
+
+
+def _lock_organization(db: Session, org_id: UUID) -> None:
+    db.execute(
+        select(Organization.id)
+        .where(Organization.id == org_id)
+        .with_for_update()
+    ).scalar_one_or_none()
 
 
 def _count_org_admins(db: Session, org_id: UUID) -> int:
@@ -55,6 +70,7 @@ def list_members(
     "/members",
     response_model=MemberOut,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(enforce_auth_rate_limit)],
 )
 def add_member(
     payload: AddMemberRequest,
@@ -62,7 +78,7 @@ def add_member(
     db: Session = Depends(get_db),
 ) -> MemberOut:
     email = payload.email.strip().lower()
-    user = db.scalar(select(User).where(User.email == email))
+    user = db.scalar(select(User).where(User.email == email, User.is_active.is_(True)))
     if user is None:
         raise APIError(
             status_code=404,
@@ -92,7 +108,15 @@ def add_member(
         action="member.added",
         target_id=str(user.id),
     )
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise APIError(
+            status_code=409,
+            code="ALREADY_MEMBER",
+            message="User is already a member of this organization.",
+        ) from exc
     db.refresh(membership)
 
     return MemberOut(
@@ -111,6 +135,7 @@ def update_member_role(
     ctx: TenantContext = Depends(require_roles(Role.ADMIN)),
     db: Session = Depends(get_db),
 ) -> MemberOut:
+    _lock_organization(db, ctx.org_id)
     row = db.execute(
         select(Membership, User)
         .join(User, User.id == Membership.user_id)
@@ -162,6 +187,7 @@ def remove_member(
     ctx: TenantContext = Depends(require_roles(Role.ADMIN)),
     db: Session = Depends(get_db),
 ) -> Response:
+    _lock_organization(db, ctx.org_id)
     membership = db.scalar(
         select(Membership).where(
             Membership.user_id == user_id,
